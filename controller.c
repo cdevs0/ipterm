@@ -68,10 +68,15 @@ static socket_t connect_receiver(const char *address, unsigned short port) {
   }
   return s;
 }
-static int authenticate(socket_t fd) {
+static int authenticate(socket_t fd, const char *password) {
   struct frame f;
-  static const char secret[] = "IPTENC!";
-  if (send_frame(fd, MSG_HELLO, 1, secret, sizeof(secret) - 1) != 0) {
+  size_t password_length;
+  if (password == NULL || *password == '\0')
+    return -1;
+  password_length = strlen(password);
+  if (password_length > MAX_PAYLOAD)
+    return -1;
+  if (send_frame(fd, MSG_HELLO, 1, password, (uint32_t)password_length) != 0) {
     return -1;
   }
   if (recv_frame(fd, &f) != 0)
@@ -253,12 +258,13 @@ int main(int argc, char **argv) {
   uint32_t request_id = 2;
   int command_mode = 0;
   const char *command = NULL;
+  const char *password = NULL;
   int i;
   if (argc == 1) {
     fprintf(stderr,
             "usage:\n"
-            "  %s <receiver-ip> [port]\n"
-            "  %s -c <command> <receiver-ip> [port]\n"
+            "  %s -p <password> <receiver-ip> [port]\n"
+            "  %s -p <password> -c <command> <receiver-ip> [port]\n"
             "  %s -h\n",
             argv[0], argv[0], argv[0]);
     return 1;
@@ -268,8 +274,8 @@ int main(int argc, char **argv) {
       puts("ipterm controller");
       puts("");
       puts("Usage:");
-      printf("  %s <receiver-ip> [port]\n", argv[0]);
-      printf("  %s -c <command> <receiver-ip> [port]\n", argv[0]);
+      printf("  %s -p <password> <receiver-ip> [port]\n", argv[0]);
+      printf("  %s -p <password> -c <command> <receiver-ip> [port]\n", argv[0]);
       puts("");
       puts("Commands:");
       puts("  run <command>");
@@ -278,13 +284,20 @@ int main(int argc, char **argv) {
       puts("  quit");
       puts("");
       puts("Examples:");
-      printf("  %s 192.168.100.13 9000\n", argv[0]);
-      printf("  %s -c \"hostname\" 192.168.100.13 9000\n", argv[0]);
-      printf("  %s -c \"run hostname\" 192.168.100.13 9000\n", argv[0]);
+      printf("  %s -p <password> 192.168.100.13 9000\n", argv[0]);
+      printf("  %s -p <password> -c \"hostname\" 192.168.100.13 9000\n", argv[0]);
       printf("  %s -c \"select ip 192.168.100.13\" "
              "192.168.100.13 9000\n",
              argv[0]);
       return 0;
+    }
+    if (strcmp(argv[i], "-p") == 0) {
+      if (i + 1 >= argc || argv[i + 1][0] == '\0') {
+        fprintf(stderr, "-p requires a non-empty password\n");
+        return 1;
+      }
+      password = argv[++i];
+      continue;
     }
     if (strcmp(argv[i], "-c") == 0) {
       if (i + 1 >= argc) {
@@ -317,6 +330,14 @@ int main(int argc, char **argv) {
     fprintf(stderr, "unexpected argument: %s\n", argv[i]);
     return 1;
   }
+  if (password == NULL || *password == '\0') {
+    fprintf(stderr, "password required; use -p <password>\n");
+    return 1;
+  }
+  if (strlen(password) > MAX_PAYLOAD) {
+    fprintf(stderr, "password is too long\n");
+    return 1;
+  }
   if (ip[0] == '\0') {
     fprintf(stderr, "receiver IP not specified\n");
     return 1;
@@ -331,7 +352,7 @@ int main(int argc, char **argv) {
     network_cleanup();
     return 1;
   }
-  if (authenticate(fd) != 0) {
+  if (authenticate(fd, password) != 0) {
     fprintf(stderr, "authentication failed\n");
     close_socket(fd);
     network_cleanup();
@@ -347,13 +368,6 @@ int main(int argc, char **argv) {
       return 1;
     return 0;
   }
-  puts("");
-  puts("Commands:");
-  puts("  run <command>");
-  puts("  select ip <IPv4>");
-  puts("  select port <port>");
-  puts("  quit");
-  puts("");
   for (;;) {
     char line[MAX_PAYLOAD];
     int result;

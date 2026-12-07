@@ -1,4 +1,4 @@
-#ifndef CONTROLLER_H
+﻿#ifndef CONTROLLER_H
 #define CONTROLLER_H
 #include <stddef.h>
 #define CTRL_MAX_LINE 1024

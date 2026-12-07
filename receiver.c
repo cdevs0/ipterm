@@ -299,23 +299,34 @@ static socket_t create_listener(unsigned short port) {
   }
   return s;
 }
-static int authenticate(socket_t client) {
+static int password_equal(const unsigned char *a, uint32_t a_len,
+                          const char *b) {
+  size_t b_len = strlen(b);
+  size_t i;
+  unsigned int diff = (unsigned int)(a_len ^ (uint32_t)b_len);
+  size_t max_len = a_len > b_len ? a_len : b_len;
+  for (i = 0; i < max_len; ++i) {
+    unsigned char ac = i < a_len ? a[i] : 0;
+    unsigned char bc = i < b_len ? (unsigned char)b[i] : 0;
+    diff |= (unsigned int)(ac ^ bc);
+  }
+  return diff == 0;
+}
+static int authenticate(socket_t client, const char *password) {
   struct frame f;
   if (recv_frame(client, &f) != 0)
     return -1;
   if (f.type != MSG_HELLO)
     return -1;
-  if (f.length != 8 || memcmp(f.payload, "IPTENC!", 8) != 0) {
+  if (password == NULL || !password_equal(f.payload, f.length, password)) {
     const char error[] = "authentication failed";
     send_frame(client, MSG_ERROR, f.request_id, error, (uint32_t)strlen(error));
     return -1;
   }
   return send_frame(client, MSG_HELLO_OK, f.request_id, NULL, 0);
 }
-static void client_loop(socket_t client) {
+static void client_loop_authenticated(socket_t client) {
   struct frame f;
-  if (authenticate(client) != 0)
-    return;
   for (;;) {
     char output[MAX_PAYLOAD - 4];
     int exit_status;
@@ -363,13 +374,42 @@ static void client_loop(socket_t client) {
 int main(int argc, char **argv) {
   unsigned long port = 9000;
   socket_t listener;
-  if (argc > 1) {
-    char *end = NULL;
-    port = strtoul(argv[1], &end, 10);
-    if (end == argv[1] || *end != '\0') {
-      fprintf(stderr, "invalid port\n");
+  const char *password = NULL;
+  int i;
+  for (i = 1; i < argc; ++i) {
+    if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
+      printf("Usage: %s -p <password> [port]\n", argv[0]);
+      return 0;
+    }
+    if (strcmp(argv[i], "-p") == 0) {
+      if (i + 1 >= argc || argv[i + 1][0] == '\0') {
+        fprintf(stderr, "-p requires a non-empty password\n");
+        return 1;
+      }
+      password = argv[++i];
+      continue;
+    }
+    if (port != 9000) {
+      fprintf(stderr, "unexpected argument: %s\n", argv[i]);
       return 1;
     }
+    {
+      char *end = NULL;
+      unsigned long parsed = strtoul(argv[i], &end, 10);
+      if (end == argv[i] || *end != '\0' || parsed == 0 || parsed > 65535) {
+        fprintf(stderr, "invalid port\n");
+        return 1;
+      }
+      port = parsed;
+    }
+  }
+  if (password == NULL || *password == '\0') {
+    fprintf(stderr, "password required; use -p <password>\n");
+    return 1;
+  }
+  if (strlen(password) > MAX_PAYLOAD) {
+    fprintf(stderr, "password is too long\n");
+    return 1;
   }
   if (port == 0 || port > 65535) {
     fprintf(stderr, "invalid port\n");
@@ -394,7 +434,9 @@ int main(int argc, char **argv) {
       continue;
     printf("controller connected\n");
     fflush(stdout);
-    client_loop(client);
+    if (authenticate(client, password) == 0) {
+      client_loop_authenticated(client);
+    }
     close_socket(client);
     printf("controller disconnected\n");
     fflush(stdout);
